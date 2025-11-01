@@ -1,0 +1,54 @@
+version: "3.9"
+
+services:
+  app:
+    build: .
+    volumes:
+      - .:/app
+      - "${DATA_SOURCE_HOST_PATH:-../Material_GreenHorizon}:/data/source:ro"
+    env_file:
+      - .env
+    environment:
+      ANONYMIZED_TELEMETRY: "0"
+    depends_on:
+      postgres:
+        condition: service_started
+      chroma:
+        condition: service_started
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8005 --reload
+    ports:
+      - "8005:8005"
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  chroma:
+    image: chromadb/chroma:0.5.5
+    environment:
+      ANONYMIZED_TELEMETRY: "0"
+    ports:
+      - "8001:8000"
+    volumes:
+      - chromadata:/chroma/data
+
+  # ollama with model gemma3:4b
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/ollama/data
+
+volumes:
+  pgdata:
+  chromadata:
+  ollama_data:

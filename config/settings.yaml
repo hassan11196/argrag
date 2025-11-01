@@ -1,0 +1,43 @@
+ingestion:
+  image_globs:
+    - "**/*.png"
+    - "**/*.jpg"
+    - "**/*.jpeg"
+    - "**/*.tiff"
+    - "**/*.bmp"
+    - "**/*.gif"
+  ocr_language: "eng"
+  include_globs:
+    - "**/*.txt"
+    - "**/*.md"
+    - "**/*.pdf"
+    - "**/*.eml"
+    - "**/*.docx"
+    - "**/*.pptx"
+    - "**/*.xlsx"
+    - "**/*.json"
+    - "**/*.csv"
+    - "**/*.xml"
+    - "**/*.html"
+    - "**/*.htm"
+    - "**/*.yaml"
+    - "**/*.yml"
+    - "**/*.log"
+    - "**/*.py"
+    
+  exclude_globs:
+    - "**/tmp/**"
+    - "**/__pycache__/**"
+  chunk_size: 500
+  chunk_overlap: 150
+  max_file_size_mb: 20
+  hash_algorithm: sha256
+  watcher_poll_interval: 1.0
+
+retrieval:
+  top_k: 30
+  score_threshold: 0.3
+  metadata_filters: {}
+  use_mmr: true
+  mmr_lambda: 0.3
+  rerank_model: null
