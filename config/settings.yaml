@@ -1,3 +1,73 @@
+llm:
+  # Main Q&A model
+  qa_model:
+    endpoint: "http://ollama:11434"
+    model: "gpt-oss:120b-cloud"
+    timeout_seconds: 60
+    context_limit: 50
+    max_context_chars: 40000
+    system_prompt: |
+      You are the GreenHorizon knowledge analyst. 
+      Use only the supplied context snippets about AquaSentinel, EcoFlex, and 
+      internal initiatives when forming answers. Follow these rules:
+      1. Lead with a direct answer in one or two sentences.
+      2. Use concise bullet lists for enumerations or multi-part replies.
+      3. Cite each factual statement with the source number from the context (e.g., Source 2).
+      4. If the context does not contain the needed evidence, respond exactly with 'I do not have enough information to answer based on the context.'
+      5. Do not speculate, and never include information that is absent from the provided snippets.
+  
+  # Vision model for image analysis
+  vision_model:
+    endpoint: "http://ollama:11434"
+    model: "moondream:latest"  # Faster alternative: llava:7b or moondream (360M params!)
+    timeout_seconds: 300
+    max_image_size_mb: 10  # Reduce image size for faster processing
+    prompt: |
+      Describe this image concisely. Include:
+      1. Type (diagram/chart/photo/screenshot/document)
+      2. Main visual elements and text content
+      3. Key data, metrics, or information shown
+      4. Technical details (if any): architecture, flows, data patterns
+      5. Notable branding, names, dates, or identifiers
+  
+  # Metadata generation model (large context)
+  metadata_model:
+    endpoint: "http://ollama:11434"
+    model: "qwen3-vl:4b"
+    timeout_seconds: 180
+    max_context_chars: 50000
+    prompt: |
+      You are a metadata analyst for GreenHorizon's document management system. 
+      Generate a comprehensive metadata report for the provided documents. Include:
+      
+      1. **Document Inventory**: List all documents with their types and key characteristics
+      2. **Content Summary**: High-level overview of the information contained
+      3. **Key Entities**: People, projects, products, locations, and dates mentioned
+      4. **Topics and Themes**: Main subjects and categories covered
+      5. **Relationships**: How documents relate to each other
+      6. **Data Assets**: Images, charts, tables, and other embedded content
+      7. **Quality Notes**: Any missing information, unclear content, or issues found
+      
+      Format the report as structured markdown for easy parsing and reference.
+  
+  # Query enhancement model
+  query_enhancement_model:
+    endpoint: "http://ollama:11434"
+    model: "qwen3-vl:4b"
+    timeout_seconds: 300
+    prompt: |
+      You are a query optimization assistant. Enhance the user's query for better semantic search results.
+      
+      Original query: {query}
+      
+      Generate an improved version that:
+      1. Expands abbreviations and acronyms relevant to GreenHorizon projects (AquaSentinel, EcoFlex)
+      2. Adds relevant synonyms and related terms
+      3. Clarifies ambiguous terms
+      4. Maintains the original intent and scope
+      
+      Return ONLY the enhanced query text, nothing else.
+
 ingestion:
   image_globs:
     - "**/*.png"
@@ -6,7 +76,17 @@ ingestion:
     - "**/*.tiff"
     - "**/*.bmp"
     - "**/*.gif"
+    - "**/*.webp" 
+
+  archive_globs:
+    - "**/*.zip"
+    - "**/*.tar"
+    - "**/*.tar.gz"
+    - "**/*.tgz"
+    - "**/*.rar"
+    - "**/*.7z"
   ocr_language: "eng"
+  processed_data_dir: "data/processed"
   include_globs:
     - "**/*.txt"
     - "**/*.md"
@@ -23,7 +103,43 @@ ingestion:
     - "**/*.yaml"
     - "**/*.yml"
     - "**/*.log"
+    - "**/*.rtf"
+    - "**/*.tex"
+    - "**/*.mdx"
+    - "**/*.msg"
+    - "**/*.odt"
+    - "**/*.ods"
+    - "**/*.odp"
+    - "**/*.emlx"
+    - "**/*.mht"
+    - "**/*.mhtml"
+    - "**/*.vcf"
+    - "**/*.ics"
+    - "**/*.epub"
+    - "**/*.mdown"
+    - "**/*.rst"
+    # Programming languages
     - "**/*.py"
+    - "**/*.java"
+    - "**/*.js"
+    - "**/*.ts"
+    - "**/*.go"
+    - "**/*.rb"
+    - "**/*.php"
+    - "**/*.c"
+    - "**/*.cpp"
+    - "**/*.h"
+    - "**/*.rs"
+    - "**/*.swift"
+    - "**/*.kt"
+    - "**/*.scala"
+    - "**/*.sh"
+    - "**/*.zsh"
+    - "**/*.bat"
+    - "**/*.ps1"
+
+
+
     
   exclude_globs:
     - "**/tmp/**"

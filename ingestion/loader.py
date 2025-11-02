@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
+import logging
+import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, cast
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -20,9 +25,33 @@ class Document:
     path: Path
     text: str
     metadata: Dict[str, Any]
+    related_documents: List["Document"] = field(default_factory=list)  # For images extracted from parent docs
+
+
+# Global vision client instance (lazy loaded)
+_vision_client: Optional[Any] = None
+_processed_data_dir: Optional[Path] = None
 
 
 Parser = Callable[[Path], Document]
+
+
+def set_vision_client(client: Any) -> None:
+    """Set the global vision client for image processing."""
+    global _vision_client
+    _vision_client = client
+
+
+def set_processed_data_dir(directory: Path | str) -> None:
+    """Set the directory for saving processed image descriptions."""
+    global _processed_data_dir
+    _processed_data_dir = Path(directory)
+    _processed_data_dir.mkdir(parents=True, exist_ok=True)
+
+
+def get_vision_client() -> Optional[Any]:
+    """Get the global vision client instance."""
+    return _vision_client
 
 
 def _ensure_path(path: Path | str) -> Path:
@@ -96,32 +125,100 @@ def parse_pdf(path: Path) -> Document:
 
 
 def parse_docx(path: Path) -> Document:
+    """
+    Parse DOCX file including text content and embedded images.
+    
+    Returns:
+        Document with text content and related image documents
+    """
     try:
         from docx import Document as DocxDocument
     except ImportError:  # pragma: no cover - optional dependency
         return Document(path=path, text="", metadata={"extension": ".docx", "warning": "python-docx missing"})
+    
     doc = DocxDocument(str(path))
     parts: List[str] = []
+    related_docs: List[Document] = []
+    
+    # Extract text content
     for paragraph in doc.paragraphs:
         content = paragraph.text.strip()
         if content:
             parts.append(content)
+    
     for table in doc.tables:
         for row in table.rows:
             row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text)
             if row_text:
                 parts.append(row_text)
+    
     text = "\n".join(parts)
-    return Document(path=path, text=text, metadata={"extension": ".docx"})
+    
+    # Extract and process embedded images
+    vision_client = get_vision_client()
+    if vision_client and _processed_data_dir:
+        try:
+            image_count = 0
+            temp_dir = Path(tempfile.mkdtemp())
+            
+            # Extract images from document relationships
+            for rel in doc.part.rels.values():
+                if "image" in rel.target_ref:
+                    image_count += 1
+                    image_data = rel.target_part.blob
+                    
+                    # Determine image extension from content type
+                    content_type = rel.target_part.content_type
+                    ext = ".png"
+                    if "jpeg" in content_type or "jpg" in content_type:
+                        ext = ".jpg"
+                    elif "gif" in content_type:
+                        ext = ".gif"
+                    elif "bmp" in content_type:
+                        ext = ".bmp"
+                    
+                    # Save temporary image file
+                    temp_image_path = temp_dir / f"{path.stem}_image_{image_count:03d}{ext}"
+                    temp_image_path.write_bytes(image_data)
+                    
+                    # Process image with vision model
+                    image_doc = parse_image(temp_image_path, parent_doc=str(path))
+                    related_docs.append(image_doc)
+            
+            if image_count > 0:
+                logger.info("Extracted and analyzed %d images from DOCX: %s", image_count, path.name)
+        
+        except Exception as e:
+            logger.warning("Failed to extract images from DOCX %s: %s", path, e)
+    
+    metadata = {
+        "extension": ".docx",
+        "embedded_images_count": len(related_docs),
+    }
+    
+    main_doc = Document(path=path, text=text, metadata=metadata)
+    main_doc.related_documents = related_docs
+    
+    return main_doc
 
 
 def parse_pptx(path: Path) -> Document:
+    """
+    Parse PPTX file including text content and embedded images.
+    
+    Returns:
+        Document with text content and related image documents
+    """
     try:
         from pptx import Presentation
     except ImportError:  # pragma: no cover - optional dependency
         return Document(path=path, text="", metadata={"extension": ".pptx", "warning": "python-pptx missing"})
+    
     presentation = Presentation(str(path))
     parts: List[str] = []
+    related_docs: List[Document] = []
+    
+    # Extract text content
     for slide_number, slide in enumerate(presentation.slides, start=1):
         slide_parts: List[str] = []
         for shape in slide.shapes:
@@ -133,8 +230,52 @@ def parse_pptx(path: Path) -> Document:
                     slide_parts.append(content)
         if slide_parts:
             parts.append(f"Slide {slide_number}:\n" + "\n".join(slide_parts))
+    
     text = "\n\n".join(parts)
-    return Document(path=path, text=text, metadata={"extension": ".pptx"})
+    
+    # Extract and process embedded images
+    vision_client = get_vision_client()
+    if vision_client and _processed_data_dir:
+        try:
+            image_count = 0
+            temp_dir = Path(tempfile.mkdtemp())
+            
+            for slide_number, slide in enumerate(presentation.slides, start=1):
+                for shape in slide.shapes:
+                    if hasattr(shape, "image"):
+                        image_count += 1
+                        image = shape.image  # type: ignore[attr-defined]
+                        
+                        # Determine extension from content type
+                        ext = image.ext or ".png"
+                        if not ext.startswith("."):
+                            ext = f".{ext}"
+                        
+                        # Save temporary image file
+                        temp_image_path = temp_dir / f"{path.stem}_slide{slide_number:03d}_image_{image_count:03d}{ext}"
+                        temp_image_path.write_bytes(image.blob)
+                        
+                        # Process image with vision model
+                        image_doc = parse_image(temp_image_path, parent_doc=str(path))
+                        # Add slide context to metadata
+                        image_doc.metadata["slide_number"] = slide_number
+                        related_docs.append(image_doc)
+            
+            if image_count > 0:
+                logger.info("Extracted and analyzed %d images from PPTX: %s", image_count, path.name)
+        
+        except Exception as e:
+            logger.warning("Failed to extract images from PPTX %s: %s", path, e)
+    
+    metadata = {
+        "extension": ".pptx",
+        "embedded_images_count": len(related_docs),
+    }
+    
+    main_doc = Document(path=path, text=text, metadata=metadata)
+    main_doc.related_documents = related_docs
+    
+    return main_doc
 
 
 def parse_xlsx(path: Path) -> Document:
@@ -198,46 +339,192 @@ def parse_eml(path: Path) -> Document:
     return Document(path=path, text=text, metadata={"extension": ".eml", **headers})
 
 
-def parse_image(path: Path) -> Document:
-    metadata: Dict[str, Any] = {"extension": path.suffix.lower(), "mode": None, "size": None}
+def parse_image(path: Path, parent_doc: Optional[str] = None) -> Document:
+    """
+    Parse image file with vision model analysis.
+    
+    Args:
+        path: Path to the image file
+        parent_doc: Optional parent document path (for images from ZIP/DOCX/PPTX)
+    
+    Returns:
+        Document with detailed image description or basic metadata
+    """
+    metadata: Dict[str, Any] = {
+        "extension": path.suffix.lower(),
+        "mode": None,
+        "size": None,
+        "parent_document": parent_doc,
+    }
+    
+    # Extract basic image metadata
     try:
         from PIL import Image, ExifTags
     except ImportError:  # pragma: no cover - optional dependency
         text = "[Binary image not parsed; Pillow missing]"
         return Document(path=path, text=text, metadata=metadata)
-    with Image.open(path) as img:
-        metadata["mode"] = img.mode
-        metadata["size"] = f"{img.width}x{img.height}"
-        exif_data = img.getexif() if hasattr(img, "getexif") else None
-        if exif_data:
-            decoded: Dict[str, Any] = {}
-            for key, value in exif_data.items():
-                label = ExifTags.TAGS.get(key, str(key))
-                decoded[label] = value
-            metadata["exif"] = decoded
-    text = f"Image file {path.name} ({metadata['size']}, mode {metadata['mode']})"
+    
+    try:
+        with Image.open(path) as img:
+            metadata["mode"] = img.mode
+            metadata["size"] = f"{img.width}x{img.height}"
+            exif_data = img.getexif() if hasattr(img, "getexif") else None
+            if exif_data:
+                decoded: Dict[str, Any] = {}
+                for key, value in exif_data.items():
+                    label = ExifTags.TAGS.get(key, str(key))
+                    decoded[label] = value
+                metadata["exif"] = decoded
+    except Exception as e:
+        logger.warning("Failed to extract image metadata from %s: %s", path, e)
+        text = f"[Image file {path.name} - metadata extraction failed]"
+        return Document(path=path, text=text, metadata=metadata)
+    
+    # Try to get detailed description from vision model
+    vision_client = get_vision_client()
+    if vision_client and _processed_data_dir:
+        try:
+            # Run async analysis in sync context
+            description = asyncio.run(vision_client.analyze_image(path))
+            
+            if description:
+                # Save description to processed data directory
+                if parent_doc:
+                    # Create subdirectory structure for extracted images
+                    parent_name = Path(parent_doc).stem
+                    image_dir = _processed_data_dir / parent_name / "images"
+                else:
+                    image_dir = _processed_data_dir / "images"
+                
+                image_dir.mkdir(parents=True, exist_ok=True)
+                
+                # Create descriptive filename
+                desc_filename = f"{path.stem}_description.txt"
+                desc_path = image_dir / desc_filename
+                
+                # Write description to file
+                desc_path.write_text(description, encoding="utf-8")
+                
+                metadata["vision_analysis"] = True
+                metadata["description_file"] = str(desc_path)
+                
+                # Create comprehensive text combining metadata and description
+                text_parts = [
+                    f"Image Analysis: {path.name}",
+                    f"Dimensions: {metadata['size']}, Mode: {metadata['mode']}",
+                ]
+                
+                if parent_doc:
+                    text_parts.append(f"Source: Extracted from {parent_doc}")
+                
+                text_parts.append("\n=== Detailed Visual Analysis ===\n")
+                text_parts.append(description)
+                
+                text = "\n".join(text_parts)
+                
+                logger.info("Generated vision analysis for image: %s", path.name)
+            else:
+                # Fallback to basic description
+                text = f"Image file {path.name} ({metadata['size']}, mode {metadata['mode']})"
+                metadata["vision_analysis"] = False
+                logger.warning("Vision model returned empty description for: %s", path.name)
+        
+        except Exception as e:
+            # Fallback to basic description on any error
+            logger.error("Vision analysis failed for %s: %s", path, e)
+            text = f"Image file {path.name} ({metadata['size']}, mode {metadata['mode']})"
+            metadata["vision_analysis"] = False
+    else:
+        # No vision client available, use basic description
+        text = f"Image file {path.name} ({metadata['size']}, mode {metadata['mode']})"
+        metadata["vision_analysis"] = False
+    
     return Document(path=path, text=text, metadata=metadata)
 
 
 def parse_zip(path: Path) -> Document:
+    """
+    Parse ZIP archive including text files and images.
+    
+    Returns:
+        Document with archive content and related image documents
+    """
     snippets: List[str] = []
+    related_docs: List[Document] = []
     metadata: Dict[str, Any] = {"extension": ".zip", "members": []}
+    
+    # Image extensions to process with vision model
+    image_extensions = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tiff", ".webp"}
+    
+    vision_client = get_vision_client()
+    temp_dir = None
+    
+    if vision_client and _processed_data_dir:
+        temp_dir = Path(tempfile.mkdtemp())
+    
     with zipfile.ZipFile(path) as archive:
         for info in archive.infolist():
             metadata["members"].append({"name": info.filename, "size": info.file_size})
+            
             if info.is_dir() or info.file_size > 200_000:
                 continue
-            with archive.open(info) as handle:
-                payload = handle.read()
-            try:
-                data = payload.decode("utf-8")
-            except UnicodeDecodeError:
-                data = payload.decode("utf-8", errors="ignore")
-            snippet = data.strip()
-            if snippet:
-                snippets.append(f"### {info.filename}\n{snippet}")
-    text = "\n\n".join(snippets) if snippets else "[Archive members indexed; no text extracted]"
-    return Document(path=path, text=text, metadata=metadata)
+            
+            # Check if it's an image file
+            file_ext = Path(info.filename).suffix.lower()
+            
+            if file_ext in image_extensions and temp_dir:
+                # Extract and process image
+                try:
+                    with archive.open(info) as handle:
+                        image_data = handle.read()
+                    
+                    # Save to temporary file
+                    temp_image_path = temp_dir / Path(info.filename).name
+                    temp_image_path.write_bytes(image_data)
+                    
+                    # Process with vision model
+                    image_doc = parse_image(temp_image_path, parent_doc=f"{path.name}/{info.filename}")
+                    image_doc.metadata["archive_path"] = info.filename
+                    related_docs.append(image_doc)
+                    
+                except Exception as e:
+                    logger.warning("Failed to process image %s from ZIP %s: %s", info.filename, path, e)
+            
+            else:
+                # Process as text file
+                try:
+                    with archive.open(info) as handle:
+                        payload = handle.read()
+                    
+                    try:
+                        data = payload.decode("utf-8")
+                    except UnicodeDecodeError:
+                        data = payload.decode("utf-8", errors="ignore")
+                    
+                    snippet = data.strip()
+                    if snippet:
+                        snippets.append(f"### {info.filename}\n{snippet}")
+                
+                except Exception as e:
+                    logger.warning("Failed to read file %s from ZIP %s: %s", info.filename, path, e)
+    
+    # Build main text content
+    if snippets:
+        text = "\n\n".join(snippets)
+    else:
+        text = "[Archive members indexed; no text extracted]"
+    
+    if related_docs:
+        text += f"\n\n[Archive contains {len(related_docs)} images that have been analyzed separately]"
+    
+    metadata["embedded_images_count"] = len(related_docs)
+    
+    main_doc = Document(path=path, text=text, metadata=metadata)
+    main_doc.related_documents = related_docs
+    
+    logger.info("Processed ZIP archive %s: %d text files, %d images", path.name, len(snippets), len(related_docs))
+    
+    return main_doc
 
 
 def parse_binary_fallback(path: Path) -> Document:
@@ -275,10 +562,32 @@ def register_parser(extension: str, parser: Parser) -> None:
 
 
 def load_document(path: Path | str) -> Document:
+    """
+    Load a single document from path.
+    
+    Returns:
+        Document with potential related documents (e.g., extracted images)
+    """
     target = _ensure_path(path)
     parser = PARSER_REGISTRY.get(target.suffix.lower(), parse_binary_fallback)
     return parser(target)
 
 
 def load_documents(paths: Iterable[Path | str]) -> List[Document]:
-    return [load_document(path) for path in paths]
+    """
+    Load multiple documents from paths.
+    
+    Returns:
+        Flattened list of documents including all related documents
+    """
+    all_docs: List[Document] = []
+    
+    for path in paths:
+        main_doc = load_document(path)
+        all_docs.append(main_doc)
+        
+        # Add related documents (e.g., images from ZIP/DOCX/PPTX)
+        if main_doc.related_documents:
+            all_docs.extend(main_doc.related_documents)
+    
+    return all_docs

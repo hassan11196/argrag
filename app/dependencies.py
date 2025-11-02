@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from functools import lru_cache
 import logging
+from pathlib import Path
 
 from chromadb import HttpClient
 from chromadb.config import Settings as ChromaSettings
@@ -13,11 +14,13 @@ from sentence_transformers import SentenceTransformer
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
+import yaml
 
 from app.llm_client import LLMClient
 from app.settings import get_settings
 from ingestion.pipeline import Pipeline
-from ingestion.loader import load_document
+from ingestion.loader import load_document, set_vision_client, set_processed_data_dir
+from ingestion.vision_client import VisionClient
 from storage.chroma_client import get_collection
 from storage.postgres import ensure_schema
 
@@ -37,6 +40,51 @@ _embedder: SentenceTransformer | None = None
 _pipeline: Pipeline | None = None
 _pipeline_lock = asyncio.Lock()
 _llm_client: LLMClient | None = None
+_vision_client: VisionClient | None = None
+
+
+def _initialize_vision_client() -> None:
+    """Initialize vision client from config and set in loader module."""
+    global _vision_client
+    
+    if _vision_client is not None:
+        return
+    
+    settings = get_settings()
+    config_data = settings._load_config_yaml()
+    
+    if not config_data:
+        logging.getLogger(__name__).warning("No config file loaded, vision processing disabled")
+        return
+    
+    vision_config = config_data.get("llm", {}).get("vision_model", {})
+    
+    if not vision_config:
+        logging.getLogger(__name__).warning("No vision model config found, vision processing disabled")
+        return
+    
+    try:
+        _vision_client = VisionClient(
+            endpoint=vision_config.get("endpoint", "http://localhost:11434"),
+            model=vision_config.get("model", "qwen2-vl:8b"),
+            timeout=vision_config.get("timeout_seconds", 120),
+            max_image_size_mb=vision_config.get("max_image_size_mb", 100),
+            prompt_template=vision_config.get("prompt", ""),
+        )
+        
+        # Set in loader module
+        set_vision_client(_vision_client)
+        
+        # Set processed data directory
+        ingestion_config = config_data.get("ingestion", {})
+        processed_dir = ingestion_config.get("processed_data_dir", "data/processed")
+        set_processed_data_dir(processed_dir)
+        
+        logging.getLogger(__name__).info("Vision client initialized successfully")
+    
+    except Exception as e:
+        logging.getLogger(__name__).error("Failed to initialize vision client: %s", e)
+        _vision_client = None
 
 
 @lru_cache(maxsize=1)
@@ -83,6 +131,9 @@ async def get_pipeline() -> Pipeline:
     if _pipeline is None:
         async with _pipeline_lock:
             if _pipeline is None:
+                # Initialize vision client first
+                _initialize_vision_client()
+                
                 settings = get_settings()
                 bundle = get_resource_bundle()
                 collection = get_collection(bundle.chroma, settings.chroma_collection)
