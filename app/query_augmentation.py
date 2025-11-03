@@ -43,21 +43,26 @@ class QueryAugmentationClient:
 
     @staticmethod
     def _default_prompt() -> str:
-        return """You are a query optimization assistant. Enhance the user's query for better semantic search results.
+        return """You are a query optimization assistant. Enhance the user's query for better semantic search results based on the current corpus metadata.
 
 Original query: {query}
 
 Available corpus context:
 {metadata}
 
+Suggestions for augmentation:
+{suggestions}
+
 Generate an improved version that:
-1. Expands abbreviations and acronyms relevant to GreenHorizon projects (AquaSentinel, EcoFlex)
+1. Expands abbreviations and acronyms relevant to the domain
 2. Adds relevant synonyms and related terms
 3. Clarifies ambiguous terms based on the corpus context
 4. Maintains the original intent and scope
 5. Uses terminology found in the document corpus
-6. For "emails from X" queries, include variations like "From: X", "sender X", "X <email>"
-7. For "list all" queries, include comprehensive listing terms
+6. For "emails from X" queries, include variations like "From: X", "sender X"
+7. For "list all" queries, include comprehensive listing terms, such as "all", "every", "complete list".
+8. Takes into account the current corpus, metadata, file types, and project names.
+9. Suggest alternative query phrasings based on the metadata context.
 
 Return ONLY the enhanced query text, nothing else."""
 
@@ -139,40 +144,30 @@ Return ONLY the enhanced query text, nothing else."""
                     name = match.group(1)
                     # Add explicit search terms
                     expansions.append(f"From: {name}")
-                    expansions.append(f"{name}@greenhorizon")
                     expansions.append(f"sender {name}")
-                    expansions.append(f"author {name}")
                     break
         
         # Expand common abbreviations
         abbreviations = {
-            "aqua": "AquaSentinel water monitoring",
-            "eco": "EcoFlex energy management",
             "r&d": "research and development R&D",
             "ui": "user interface UI UX",
             "ux": "user experience UX UI",
             "ppt": "PowerPoint presentation",
             "pptx": "PowerPoint presentation",
             "doc": "document",
+            "docs": "documents",
+            "mgmt": "management",
+            "dept": "department",
+            "proj": "project",
         }
         
         for abbr, expansion in abbreviations.items():
             if abbr in query_lower and expansion.lower() not in query_lower:
                 expansions.append(expansion)
         
-        # Add project context if mentioned
-        if "aquasentinel" in query_lower or "aqua" in query_lower:
-            if "water" not in query_lower:
-                expansions.append("water monitoring sensors")
-        
-        if "ecoflex" in query_lower or "eco" in query_lower:
-            if "energy" not in query_lower:
-                expansions.append("energy efficiency management")
-        
         # Combine original query with expansions
         if expansions:
             return f"{query} {' '.join(expansions)}"
-        
         return query
 
     async def _llm_augmentation(self, query: str) -> str:
@@ -188,6 +183,7 @@ Return ONLY the enhanced query text, nothing else."""
         prompt = self._prompt_template.format(
             query=query,
             metadata=self._metadata_summary or "No metadata available.",
+            suggestions="\n".join(self.get_query_suggestions(query))
         )
         
         # Call LLM
@@ -224,7 +220,7 @@ Return ONLY the enhanced query text, nothing else."""
                 augmented = content.strip()
                 
                 # Validate the augmented query
-                if not augmented or len(augmented) > len(query) * 5:
+                if not augmented or len(augmented) < len(query):
                     # If too long or empty, return original
                     self._logger.warning(
                         "Augmented query invalid (length=%d), using original",
@@ -270,23 +266,17 @@ Return ONLY the enhanced query text, nothing else."""
         suggestions = []
         query_lower = query.lower()
         
-        # Suggest project-specific variations
-        if "project" in query_lower or "list" in query_lower:
-            suggestions.extend([
-                "AquaSentinel water monitoring project",
-                "EcoFlex energy management project",
-                "internal initiatives and projects",
-            ])
         
         # Suggest document type variations
         if "email" in query_lower:
-            suggestions.append("correspondence and communications")
+            suggestions.append("consider correspondence and communications")
         
         if "presentation" in query_lower:
-            suggestions.append("pitch decks and demo presentations")
-        
+            suggestions.append("consider pitch decks and demo presentations, images of slides, visual aids")
+        if "report" in query_lower:
+            suggestions.append("consider analysis and summary documents, data reports, findings")
         # Suggest person-related variations
         if "who" in query_lower or "from" in query_lower:
-            suggestions.append("emails and communications from team members")
-        
+            suggestions.append("consider emails and communications from team members")
+
         return suggestions[:5]  # Limit to top 5 suggestions

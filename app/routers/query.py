@@ -42,9 +42,11 @@ async def run_query(
     
     # Augment query using metadata if available
     augmented_query = payload.query
+    print("Original query:", augmented_query)
     if query_augmentation:
         try:
             augmented_query = await query_augmentation.augment_query(payload.query)
+            print("Augmented query:", augmented_query)
         except Exception as e:
             # Log error but continue with original query
             import logging
@@ -60,7 +62,10 @@ async def run_query(
         mmr_lambda=payload.mmr_lambda,
     )
     
+    print("Augmented payload:", augmented_payload)
+
     results = await pipeline.query(augmented_payload)
+    print(f"Retrieved {len(results)} results")
     answer = None
     if llm_client:
         # Use original query for answer generation (user-facing)

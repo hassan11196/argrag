@@ -6,15 +6,7 @@ llm:
     timeout_seconds: 120
     context_limit: 50
     max_context_chars: 40000
-    system_prompt: |
-      You are the GreenHorizon knowledge analyst. 
-      Use only the supplied context snippets about AquaSentinel, EcoFlex, and 
-      internal initiatives when forming answers. Follow these rules:
-      1. Lead with a direct answer in one or two sentences.
-      2. Use concise bullet lists for enumerations or multi-part replies.
-      3. Cite each factual statement with the source number from the context (e.g., Source 2).
-      4. If the context does not contain the needed evidence, respond exactly with 'I do not have enough information to answer based on the context.'
-      5. Do not speculate, and never include information that is absent from the provided snippets.
+
   
   # Vision model for image analysis
   vision_model:

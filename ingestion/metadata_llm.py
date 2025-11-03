@@ -612,8 +612,7 @@ Generate comprehensive metadata for the entire corpus."""
                 current_type = "dates"
                 current_person_for_emails = None
             elif current_type == "emails":
-                # Look for person name with email count: **Name** (X emails):
-                import re
+                # Look for person name with email count: **Name** (X emails):s
                 person_match = re.match(r'\*\*([^*]+)\*\*\s*\((\d+)\s+emails?\)', line)
                 if person_match:
                     person_name = person_match.group(1).strip()
