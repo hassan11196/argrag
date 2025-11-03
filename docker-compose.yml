@@ -5,7 +5,8 @@ services:
     build: .
     volumes:
       - .:/app
-      - "${DATA_SOURCE_HOST_PATH:-../Material_GreenHorizon}:/data/source:ro"
+      - "${DATA_SOURCE_HOST_PATH:-../Material_GreenHorizon}:/data/source"
+      - "./processed_data:/data/processed"
     env_file:
       - .env
     environment:
@@ -47,8 +48,11 @@ services:
       - "11434:11434"
     volumes:
       - ollama_data:/ollama/data
+      - ~/ollama_data:/root/.ollama
+    env_file:
+      - .env
 
 volumes:
   pgdata:
   chromadata:
-  ollama_data:
+  ollama_data: 

@@ -52,3 +52,16 @@ class DocumentStats(BaseModel):
     total_chunks: int
     by_type: List[DocumentTypeStats]
     by_project: Dict[str, int] = Field(default_factory=dict)
+
+
+class ChromaCollectionInfo(BaseModel):
+    """Information about a single ChromaDB collection."""
+    name: str
+    count: int
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ChromaDBStats(BaseModel):
+    """Statistics about ChromaDB instance."""
+    total_collections: int
+    collections: List[ChromaCollectionInfo]

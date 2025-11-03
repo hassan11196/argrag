@@ -7,7 +7,7 @@ import hashlib
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List
+from typing import Any, Callable, Dict, Iterable, List, TYPE_CHECKING
 
 from chromadb import Collection
 from sentence_transformers import SentenceTransformer
@@ -18,6 +18,9 @@ from app.settings import AppSettings
 from ingestion.loader import Document
 from schemas import QueryRequest
 from storage.postgres import delete_document, get_document, list_documents as list_docs, upsert_document
+
+if TYPE_CHECKING:
+    from ingestion.metadata_llm import MetadataLLMClient
 
 
 @dataclass
@@ -37,13 +40,16 @@ class Pipeline:
         session_factory,
         collection: Collection,
         embedder: SentenceTransformer,
+        metadata_client: "MetadataLLMClient | None" = None,
     ) -> None:
         self._settings = settings
         self._loader = loader
         self._session_factory = session_factory
         self._collection = collection
         self._embedder = embedder
+        self._metadata_client = metadata_client
         self._lock = asyncio.Lock()
+        self._pending_metadata_update = False
 
     async def run_full(self) -> None:
         paths = self._discover_files()
@@ -56,6 +62,11 @@ class Pipeline:
                 if processed % 50 == 0:
                     print(f"=== Processed {processed}/{len(paths)} files ===")
         print(f"=== Completed full ingestion: processed {processed} files ===")
+        
+        # Generate metadata after full ingestion
+        if self._metadata_client:
+            print("=== Generating corpus metadata ===")
+            await self._generate_metadata(incremental=False)
 
     async def handle_changes(self, changes: Iterable[tuple[Change, Path]]) -> None:
         dedup: dict[Path, Change] = {}
@@ -66,12 +77,34 @@ class Pipeline:
                 dedup[path] = change
         if not dedup:
             return
+        
+        new_docs = []
+        deleted_paths = []
+        
         async with self._lock:
             for path, change in dedup.items():
                 if change == Change.deleted:
                     await asyncio.to_thread(self._handle_deletion, path)
+                    try:
+                        relative_path = str(path.relative_to(self._settings.data_source_path))
+                        deleted_paths.append(relative_path)
+                    except ValueError:
+                        pass
                 else:
                     await asyncio.to_thread(self._process_path, path)
+                    try:
+                        relative_path = str(path.relative_to(self._settings.data_source_path))
+                        with self._session_factory() as session:
+                            doc = get_document(session, relative_path)
+                            if doc:
+                                new_docs.append(doc)
+                    except ValueError:
+                        pass
+        
+        # Update metadata incrementally if there were changes
+        if self._metadata_client and (new_docs or deleted_paths):
+            print(f"=== Updating metadata: {len(new_docs)} new, {len(deleted_paths)} deleted ===")
+            await self._update_metadata_incremental(new_docs, deleted_paths)
 
     async def query(self, payload: QueryRequest) -> List[QueryResult]:
         defaults = self._settings.retrieval
@@ -257,6 +290,53 @@ class Pipeline:
             "by_type": type_stats,
             "by_project": by_project
         }
+
+    async def _generate_metadata(self, incremental: bool = False) -> None:
+        """Generate corpus metadata using the metadata LLM.
+        
+        Args:
+            incremental: Whether to update existing metadata or regenerate
+        """
+        if not self._metadata_client:
+            return
+        
+        try:
+            # Get all documents
+            with self._session_factory() as session:
+                docs = list(list_docs(session))
+            
+            # Generate metadata
+            await self._metadata_client.generate_metadata(docs, incremental=incremental)
+            print("=== Metadata generation complete ===")
+            
+        except Exception as e:
+            print(f"=== ERROR generating metadata: {e} ===")
+            logging.error("Failed to generate metadata: %s", e, exc_info=True)
+
+    async def _update_metadata_incremental(
+        self,
+        new_documents: List[Dict[str, Any]],
+        deleted_paths: List[str],
+    ) -> None:
+        """Update metadata incrementally for new/deleted documents.
+        
+        Args:
+            new_documents: List of newly added document records
+            deleted_paths: List of paths for deleted documents
+        """
+        if not self._metadata_client:
+            return
+        
+        try:
+            await self._metadata_client.update_metadata_incremental(
+                new_documents,
+                deleted_paths,
+            )
+            print("=== Metadata update complete ===")
+            
+        except Exception as e:
+            print(f"=== ERROR updating metadata: {e} ===")
+            logging.error("Failed to update metadata: %s", e, exc_info=True)
 
     def _discover_files(self) -> List[Path]:
         root = Path(self._settings.data_source_path)

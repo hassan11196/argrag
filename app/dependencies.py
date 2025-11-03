@@ -18,9 +18,11 @@ import yaml
 
 from app.llm_client import LLMClient
 from app.settings import get_settings
+from app.query_augmentation import QueryAugmentationClient
 from ingestion.pipeline import Pipeline
 from ingestion.loader import load_document, set_vision_client, set_processed_data_dir
 from ingestion.vision_client import VisionClient
+from ingestion.metadata_llm import MetadataLLMClient
 from storage.chroma_client import get_collection
 from storage.postgres import ensure_schema
 
@@ -41,6 +43,8 @@ _pipeline: Pipeline | None = None
 _pipeline_lock = asyncio.Lock()
 _llm_client: LLMClient | None = None
 _vision_client: VisionClient | None = None
+_metadata_client: MetadataLLMClient | None = None
+_query_augmentation_client: QueryAugmentationClient | None = None
 
 
 def _initialize_vision_client() -> None:
@@ -127,14 +131,25 @@ def get_resource_bundle() -> ResourceBundle:
 
 
 async def get_pipeline() -> Pipeline:
-    global _pipeline
+    global _pipeline, _metadata_client
     if _pipeline is None:
         async with _pipeline_lock:
             if _pipeline is None:
                 # Initialize vision client first
                 _initialize_vision_client()
                 
+                # Initialize metadata client
                 settings = get_settings()
+                if _metadata_client is None:
+                    try:
+                        _metadata_client = MetadataLLMClient(settings)
+                        logging.getLogger(__name__).info("Metadata client initialized")
+                    except Exception as e:
+                        logging.getLogger(__name__).warning(
+                            "Failed to initialize metadata client: %s", e
+                        )
+                        _metadata_client = None
+                
                 bundle = get_resource_bundle()
                 collection = get_collection(bundle.chroma, settings.chroma_collection)
                 _pipeline = Pipeline(
@@ -143,6 +158,7 @@ async def get_pipeline() -> Pipeline:
                     session_factory=bundle.session_factory,
                     collection=collection,
                     embedder=bundle.embedder,
+                    metadata_client=_metadata_client,
                 )
     return _pipeline
 
@@ -163,3 +179,43 @@ def get_llm_client() -> LLMClient | None:
         except ValueError:  # pragma: no cover - defensive guard
             return None
     return _llm_client
+
+
+def get_query_augmentation_client() -> QueryAugmentationClient | None:
+    """Get or create the query augmentation client with metadata context."""
+    global _query_augmentation_client, _metadata_client
+    
+    settings = get_settings()
+    if not settings.llm_endpoint:
+        return None
+    
+    if _query_augmentation_client is None:
+        try:
+            # Initialize metadata client if needed
+            if _metadata_client is None:
+                _metadata_client = MetadataLLMClient(settings)
+            
+            # Get metadata summary
+            metadata_summary = _metadata_client.get_metadata_summary()
+            
+            # Create query augmentation client
+            _query_augmentation_client = QueryAugmentationClient(
+                settings,
+                metadata_summary=metadata_summary,
+            )
+            logging.getLogger(__name__).info("Query augmentation client initialized")
+            
+        except Exception as e:
+            logging.getLogger(__name__).warning(
+                "Failed to initialize query augmentation client: %s", e
+            )
+            return None
+    
+    return _query_augmentation_client
+
+
+def get_chroma_client() -> HttpClient:
+    """Get the ChromaDB client instance."""
+    bundle = get_resource_bundle()
+    return bundle.chroma
+

@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Any
 
-from app.dependencies import get_llm_client, get_pipeline
+from fastapi import APIRouter, Depends, HTTPException
+from chromadb import HttpClient
+
+from app.dependencies import get_llm_client, get_pipeline, get_chroma_client, get_query_augmentation_client
 from app.llm_client import LLMClient
+from app.query_augmentation import QueryAugmentationClient
 from ingestion.pipeline import Pipeline
-from schemas import DocumentList, DocumentRecord, DocumentStats, QueryRequest, QueryResponse, QueryResult
+from schemas import (
+    DocumentList,
+    DocumentRecord,
+    DocumentStats,
+    QueryRequest,
+    QueryResponse,
+    QueryResult,
+    ChromaDBStats,
+    ChromaCollectionInfo,
+)
 
 router = APIRouter(prefix="", tags=["retrieval"])
 
@@ -22,12 +35,35 @@ async def run_query(
     payload: QueryRequest,
     pipeline: Pipeline = Depends(get_pipeline),
     llm_client: LLMClient | None = Depends(get_llm_client),
+    query_augmentation: QueryAugmentationClient | None = Depends(get_query_augmentation_client),
 ) -> QueryResponse:  # type: ignore[override]
     if not payload.query.strip():
         raise HTTPException(status_code=400, detail="Query text must not be empty")
-    results = await pipeline.query(payload)
+    
+    # Augment query using metadata if available
+    augmented_query = payload.query
+    if query_augmentation:
+        try:
+            augmented_query = await query_augmentation.augment_query(payload.query)
+        except Exception as e:
+            # Log error but continue with original query
+            import logging
+            logging.getLogger(__name__).warning("Query augmentation failed: %s", e)
+    
+    # Use augmented query for retrieval
+    augmented_payload = QueryRequest(
+        query=augmented_query,
+        top_k=payload.top_k,
+        score_threshold=payload.score_threshold,
+        metadata_filters=payload.metadata_filters,
+        use_mmr=payload.use_mmr,
+        mmr_lambda=payload.mmr_lambda,
+    )
+    
+    results = await pipeline.query(augmented_payload)
     answer = None
     if llm_client:
+        # Use original query for answer generation (user-facing)
         answer = await llm_client.generate_answer(payload.query, results)
     elif not results:
         answer = LLMClient.DEFAULT_FALLBACK_RESPONSE
@@ -63,3 +99,67 @@ async def get_document_statistics(pipeline: Pipeline = Depends(get_pipeline)) ->
     """Get aggregated statistics about indexed documents grouped by type and project."""
     stats = await pipeline.get_document_stats()
     return DocumentStats(**stats)
+
+
+@router.get("/chroma/stats", response_model=ChromaDBStats)
+async def get_chromadb_stats(chroma_client: HttpClient = Depends(get_chroma_client)) -> ChromaDBStats:  # type: ignore[override]
+    """Get statistics about ChromaDB collections including count and metadata."""
+    collections = chroma_client.list_collections()
+    
+    collection_info = []
+    for collection in collections:
+        collection_info.append(
+            ChromaCollectionInfo(
+                name=collection.name,
+                count=collection.count(),
+                metadata=collection.metadata or {},
+            )
+        )
+    
+    return ChromaDBStats(
+        total_collections=len(collections),
+        collections=collection_info,
+    )
+
+
+@router.post("/metadata/generate", status_code=202)
+async def generate_metadata(
+    pipeline: Pipeline = Depends(get_pipeline),
+    incremental: bool = False,
+) -> dict[str, str]:  # type: ignore[override]
+    """Manually trigger metadata generation for the document corpus.
+    
+    Args:
+        incremental: If True, update existing metadata; if False, regenerate from scratch
+    """
+    if not pipeline._metadata_client:
+        raise HTTPException(
+            status_code=503,
+            detail="Metadata client not available. Check LLM configuration.",
+        )
+    
+    await pipeline._generate_metadata(incremental=incremental)
+    return {"status": "metadata-generation-complete", "incremental": str(incremental)}
+
+
+@router.get("/metadata/summary")
+async def get_metadata_summary(pipeline: Pipeline = Depends(get_pipeline)) -> dict[str, Any]:  # type: ignore[override]
+    """Get a summary of the current corpus metadata."""
+    if not pipeline._metadata_client:
+        raise HTTPException(
+            status_code=503,
+            detail="Metadata client not available. Check LLM configuration.",
+        )
+    
+    metadata = pipeline._metadata_client.load_metadata()
+    
+    if not metadata:
+        return {"message": "No metadata available. Generate metadata first."}
+    
+    return {
+        "summary": metadata.get("summary", ""),
+        "entities": metadata.get("entities", {}),
+        "topics": metadata.get("topics", []),
+        "system": metadata.get("_system", {}),
+    }
+

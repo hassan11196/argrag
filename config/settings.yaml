@@ -3,7 +3,7 @@ llm:
   qa_model:
     endpoint: "http://ollama:11434"
     model: "gpt-oss:120b-cloud"
-    timeout_seconds: 60
+    timeout_seconds: 120
     context_limit: 50
     max_context_chars: 40000
     system_prompt: |
@@ -33,8 +33,8 @@ llm:
   # Metadata generation model (large context)
   metadata_model:
     endpoint: "http://ollama:11434"
-    model: "qwen3-vl:4b"
-    timeout_seconds: 180
+    model: "gpt-oss:120b-cloud"
+    timeout_seconds: 240
     max_context_chars: 50000
     prompt: |
       You are a metadata analyst for GreenHorizon's document management system. 
@@ -53,8 +53,8 @@ llm:
   # Query enhancement model
   query_enhancement_model:
     endpoint: "http://ollama:11434"
-    model: "qwen3-vl:4b"
-    timeout_seconds: 300
+    model: "gpt-oss:120b-cloud"
+    timeout_seconds: 120
     prompt: |
       You are a query optimization assistant. Enhance the user's query for better semantic search results.
       
