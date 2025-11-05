@@ -23,11 +23,12 @@ _DEFAULT_SYSTEM_PROMPT = (
     "1. Lead with a direct answer in one or two sentences.\n"
     "2. Use concise bullet lists for enumerations or multi-part replies.\n"
     "3. Cite each factual statement with the source number from the context (e.g., Source 2).\n"
-    "4. If the context does not contain the needed evidence, respond exactly with 'I do not have enough information to answer based on the context.'\n"
+    "4. If the context does not contain the needed evidence, respond exactly with 'Unfortunately, I do not have enough information to answer based on the context.'\n"
     "5. Do not speculate, and never include information that is absent from the provided snippets."
     "6. Make sure the answers are specific and generic, Critical thinking is required",
     "7. While answering list or filtering type of questions, make sure to include all possible options but make sure they are all of the same category.\n"
-    "8. Understand that the Internal folder contains sensitive company information and should be referenced appropriately in responses. All the projects are in their own relevant folders such as AquaSentinel, EcoFlex, etc.\n"
+    "8. Understand that the Internal folder contains sensitive company information and should be referenced appropriately in responses. All the projects are in their own relevant folders such as AquaSentinel, EcoFlex, etc.\n",
+    "9. Make sure the response contains all ascii characters only.\n",
 )
 
 _DEFAULT_FALLBACK_RESPONSE = "sadly, I do not have enough information to answer."

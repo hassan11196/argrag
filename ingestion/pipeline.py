@@ -17,7 +17,7 @@ import numpy as np
 from app.settings import AppSettings
 from ingestion.loader import Document
 from schemas import QueryRequest
-from storage.postgres import delete_document, get_document, list_documents as list_docs, upsert_document
+from storage.postgres import clear_all_documents, delete_document, get_document, list_documents as list_docs, upsert_document
 
 if TYPE_CHECKING:
     from ingestion.metadata_llm import MetadataLLMClient
@@ -246,6 +246,83 @@ class Pipeline:
     async def list_documents(self) -> List[dict]:
         with self._session_factory() as session:
             return list(list_docs(session))
+
+    async def clear_and_reindex(self) -> Dict[str, Any]:
+        """Clear all documents from both ChromaDB and PostgreSQL, then re-index everything.
+        
+        Returns:
+            Dictionary with status information including counts of deleted and indexed documents.
+        """
+        print("=== Starting clear and re-index operation ===")
+        
+        async with self._lock:
+            # Step 1: Get count of documents before clearing
+            with self._session_factory() as session:
+                docs_before = list(list_docs(session))
+            docs_count_before = len(docs_before)
+            print(f"=== Found {docs_count_before} documents to clear ===")
+            
+            # Step 2: Clear ChromaDB collection
+            try:
+                # ChromaDB doesn't have a clear method, so we'll delete the collection and recreate it
+                collection_name = self._collection.name
+                
+                # Get the client from the collection
+                chroma_client = self._collection._client
+                
+                # Delete the collection
+                chroma_client.delete_collection(name=collection_name)
+                print(f"=== Deleted ChromaDB collection '{collection_name}' ===")
+                
+                # Recreate the collection
+                from storage.chroma_client import get_collection
+                self._collection = get_collection(chroma_client, collection_name)
+                print(f"=== Recreated ChromaDB collection '{collection_name}' ===")
+                
+            except Exception as e:
+                print(f"=== ERROR clearing ChromaDB: {e} ===")
+                logging.error("Failed to clear ChromaDB: %s", e, exc_info=True)
+                raise RuntimeError(f"Failed to clear ChromaDB: {e}") from e
+            
+            # Step 3: Clear PostgreSQL
+            try:
+                with self._session_factory() as session:
+                    deleted_count = clear_all_documents(session)
+                    session.commit()
+                print(f"=== Deleted {deleted_count} documents from PostgreSQL ===")
+            except Exception as e:
+                print(f"=== ERROR clearing PostgreSQL: {e} ===")
+                logging.error("Failed to clear PostgreSQL: %s", e, exc_info=True)
+                raise RuntimeError(f"Failed to clear PostgreSQL: {e}") from e
+            
+            # Step 4: Clear metadata if metadata client exists
+            if self._metadata_client:
+                try:
+                    metadata_path = Path("metadata/corpus_metadata.json")
+                    if metadata_path.exists():
+                        metadata_path.unlink()
+                        print("=== Cleared metadata file ===")
+                except Exception as e:
+                    print(f"=== WARNING: Failed to clear metadata: {e} ===")
+                    logging.warning("Failed to clear metadata: %s", e)
+        
+        # Step 5: Re-index all documents
+        print("=== Starting re-indexing ===")
+        await self.run_full()
+        
+        # Step 6: Get final count
+        with self._session_factory() as session:
+            docs_after = list(list_docs(session))
+        docs_count_after = len(docs_after)
+        
+        print(f"=== Clear and re-index complete: {docs_count_before} deleted, {docs_count_after} indexed ===")
+        
+        return {
+            "status": "complete",
+            "documents_deleted": docs_count_before,
+            "documents_indexed": docs_count_after,
+            "chroma_collection": self._collection.name,
+        }
 
     async def get_document_by_path(self, path: str) -> Dict[str, Any] | None:
         """Get document metadata and content by path."""

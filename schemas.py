@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 class QueryRequest(BaseModel):
     query: str = Field(..., description="Natural language query")
     top_k: Optional[int] = Field(default=None, ge=1)
-    score_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    score_threshold: Optional[float] = Field(default=None, ge=0.001, le=1.0)
     metadata_filters: Dict[str, Any] | None = None
     use_mmr: Optional[bool] = None
     mmr_lambda: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -65,3 +65,14 @@ class ChromaDBStats(BaseModel):
     """Statistics about ChromaDB instance."""
     total_collections: int
     collections: List[ChromaCollectionInfo]
+
+
+class DocumentContentResponse(BaseModel):
+    """Response containing the full content of a document."""
+    path: str
+    content: str
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    related_documents: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Related documents like extracted images"
+    )

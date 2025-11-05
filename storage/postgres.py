@@ -63,3 +63,9 @@ def list_documents(session: Session) -> Iterable[Dict[str, Any]]:
     stmt = select(documents.c.path, documents.c.digest, documents.c.updated_at)
     for row in session.execute(stmt).mappings():
         yield dict(row)
+
+
+def clear_all_documents(session: Session) -> int:
+    """Delete all documents from the database. Returns the count of deleted documents."""
+    result = session.execute(documents.delete())
+    return result.rowcount if result.rowcount else 0

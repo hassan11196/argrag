@@ -89,8 +89,9 @@ def parse_yaml(path: Path) -> Document:
         import yaml
     except ImportError:  # pragma: no cover - optional dependency
         return parse_plain_text(path)
-    data = yaml.safe_load(_read_text(path))
-    text = json.dumps(data, indent=2, ensure_ascii=False)
+    text = _read_text(path)
+    docs = [d for d in yaml.safe_load_all(text) if d is not None]
+    text = json.dumps(docs, indent=2, ensure_ascii=False)
     return Document(path=path, text=text, metadata={"extension": path.suffix.lower()})
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from chromadb import HttpClient
@@ -67,6 +68,15 @@ async def run_query(
 
     results = await pipeline.query(augmented_payload)
     print(f"Retrieved {len(results)} results")
+    # load corpus metadata and add as queryresponse to results
+    meta_data_path =  Path('metadata/corpus_metadata.json')
+    meta_data = meta_data_path.read_text(encoding='utf-8') if meta_data_path.exists() else "No metadata found."
+    results.append(QueryResult(
+        text="Corpus Metadata",
+        score=1.0,
+        metadata={"content": meta_data}
+    ))
+
     answer = None
     if llm_client:
         # Use original query for answer generation (user-facing)
@@ -87,6 +97,25 @@ async def run_query(
 async def trigger_full_ingest(pipeline: Pipeline = Depends(get_pipeline)) -> dict[str, str]:  # type: ignore[override]
     await pipeline.run_full()
     return {"status": "ingestion-complete"}
+
+
+@router.post("/ingest/clear-and-reindex", status_code=202)
+async def clear_and_reindex(pipeline: Pipeline = Depends(get_pipeline)) -> dict[str, Any]:  # type: ignore[override]
+    """Clear all documents from ChromaDB and PostgreSQL, then re-index everything from source.
+    
+    This operation will:
+    1. Delete all documents from ChromaDB collection
+    2. Delete all documents from PostgreSQL
+    3. Clear corpus metadata
+    4. Re-run full ingestion pipeline
+    
+    Returns status information including counts of deleted and indexed documents.
+    """
+    try:
+        result = await pipeline.clear_and_reindex()
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/documents", response_model=DocumentList)
