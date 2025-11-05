@@ -512,8 +512,9 @@ def parse_zip(path: Path) -> Document:
     if snippets:
         text = "\n\n".join(snippets)
     else:
-        text = "[Archive members indexed; no text extracted]"
-    
+        # add the name of the files in the archive if no text was extracted
+        text = "\n\n".join([f"File: {info.filename} (size: {info.file_size})" for info in archive.infolist() if not info.is_dir()])
+
     if related_docs:
         text += f"\n\n[Archive contains {len(related_docs)} images that have been analyzed separately]"
     
@@ -533,27 +534,86 @@ def parse_binary_fallback(path: Path) -> Document:
 
 
 PARSER_REGISTRY: Dict[str, Parser] = {
+    # Plain text and markup
     "": parse_plain_text,
     ".txt": parse_plain_text,
     ".log": parse_plain_text,
     ".md": parse_plain_text,
+    ".mdx": parse_plain_text,
+    ".mdown": parse_plain_text,
+    ".rst": parse_plain_text,
     ".tex": parse_plain_text,
-    ".py": parse_plain_text,
+    ".rtf": parse_plain_text,
+    
+    # Structured data
     ".json": parse_json,
     ".csv": parse_csv,
     ".yml": parse_yaml,
     ".yaml": parse_yaml,
+    ".xml": parse_plain_text,
+    
+    # Web formats
     ".html": parse_html,
+    ".htm": parse_html,
+    ".mht": parse_html,
+    ".mhtml": parse_html,
+    
+    # Email formats
     ".eml": parse_eml,
+    ".emlx": parse_eml,
+    ".msg": parse_eml,
+    
+    # Office documents
     ".pdf": parse_pdf,
     ".docx": parse_docx,
     ".pptx": parse_pptx,
     ".xlsx": parse_xlsx,
-    ".gif": parse_image,
+    ".odt": parse_docx,  # OpenDocument Text (similar to DOCX)
+    ".odp": parse_pptx,  # OpenDocument Presentation (similar to PPTX)
+    ".ods": parse_xlsx,  # OpenDocument Spreadsheet (similar to XLSX)
+    
+    # Other formats
+    ".vcf": parse_plain_text,  # vCard format
+    ".ics": parse_plain_text,  # iCalendar format
+    ".epub": parse_binary_fallback,  # eBook format (needs special handling)
+    
+    # Image formats
+    ".png": parse_image,
     ".jpg": parse_image,
     ".jpeg": parse_image,
-    ".png": parse_image,
+    ".gif": parse_image,
+    ".bmp": parse_image,
+    ".tiff": parse_image,
+    ".webp": parse_image,
+    
+    # Archive formats
     ".zip": parse_zip,
+    ".tar": parse_binary_fallback,
+    ".tgz": parse_binary_fallback,
+    ".rar": parse_binary_fallback,
+    ".7z": parse_binary_fallback,
+    
+    # Programming languages
+    ".py": parse_plain_text,
+    ".java": parse_plain_text,
+    ".js": parse_plain_text,
+    ".ts": parse_plain_text,
+    ".go": parse_plain_text,
+    ".rb": parse_plain_text,
+    ".php": parse_plain_text,
+    ".c": parse_plain_text,
+    ".cpp": parse_plain_text,
+    ".h": parse_plain_text,
+    ".rs": parse_plain_text,
+    ".swift": parse_plain_text,
+    ".kt": parse_plain_text,
+    ".scala": parse_plain_text,
+    
+    # Shell scripts
+    ".sh": parse_plain_text,
+    ".zsh": parse_plain_text,
+    ".bat": parse_plain_text,
+    ".ps1": parse_plain_text,
 }
 
 

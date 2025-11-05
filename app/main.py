@@ -14,6 +14,10 @@ from app.settings import get_settings
 from ingestion.watcher import Watcher
 from app.routers import query
 
+logging.basicConfig(
+    level=logging.INFO,  # change from default WARNING
+    format='%(asctime)s - %(levelname)s - %(message)s'
+)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -25,7 +29,7 @@ async def lifespan(_app: FastAPI):
         print("=== Pipeline initialized ===")
         watcher = Watcher(settings=settings, pipeline=pipeline)
         watcher_task = asyncio.create_task(watcher.run())
-        print("=== Watcher started ===")
+        print("=== Watcher started to monitor file changes ===")
         await pipeline.run_full()
         print("=== Full ingestion completed ===")
         try:

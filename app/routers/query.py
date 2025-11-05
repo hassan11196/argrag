@@ -20,6 +20,7 @@ from schemas import (
     QueryResult,
     ChromaDBStats,
     ChromaCollectionInfo,
+    DocumentContentResponse,
 )
 
 router = APIRouter(prefix="", tags=["retrieval"])
@@ -96,6 +97,28 @@ async def list_indexed_documents(pipeline: Pipeline = Depends(get_pipeline)) -> 
             DocumentRecord(path=row["path"], digest=row["digest"], updated_at=row.get("updated_at"))
             for row in rows
         ]
+    )
+
+
+@router.get("/documents/content", response_model=DocumentContentResponse)
+async def get_document_content(
+    path: str,
+    pipeline: Pipeline = Depends(get_pipeline)
+) -> DocumentContentResponse:  # type: ignore[override]
+    """Get the full content of a document by its path."""
+    doc = await pipeline.get_document_by_path(path)
+    
+    if not doc:
+        raise HTTPException(status_code=404, detail=f"Document not found: {path}")
+    
+    if "error" in doc:
+        raise HTTPException(status_code=500, detail=f"Error loading document: {doc['error']}")
+    
+    return DocumentContentResponse(
+        path=doc["path"],
+        content=doc.get("content", ""),
+        metadata=doc.get("metadata", {}),
+        related_documents=doc.get("related_documents", []),
     )
 
 

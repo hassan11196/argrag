@@ -247,6 +247,55 @@ class Pipeline:
         with self._session_factory() as session:
             return list(list_docs(session))
 
+    async def get_document_by_path(self, path: str) -> Dict[str, Any] | None:
+        """Get document metadata and content by path."""
+        # First check if document exists in database
+        with self._session_factory() as session:
+            doc_record = get_document(session, path)
+        
+        if not doc_record:
+            return None
+        
+        # Load the document content
+        from ingestion.loader import load_document
+        
+        try:
+            doc_path = Path(path)
+            if not doc_path.is_absolute():
+                # Try relative to data path
+                doc_path = self._settings.data_source_path / path
+            
+            if not doc_path.exists():
+                return {
+                    "path": path,
+                    "error": "File not found on disk",
+                    "metadata": doc_record.get("metadata", {}),
+                }
+            
+            # Load the document
+            document = load_document(doc_path)
+            
+            return {
+                "path": path,
+                "content": document.text,
+                "metadata": doc_record.get("metadata", {}),
+                "related_documents": [
+                    {
+                        "path": str(related.path) if hasattr(related, 'path') else None,
+                        "text": related.text[:500] + "..." if len(related.text) > 500 else related.text,
+                        "metadata": related.metadata,
+                    }
+                    for related in document.related_documents
+                ],
+            }
+        except Exception as e:
+            logging.error("Error loading document %s: %s", path, e)
+            return {
+                "path": path,
+                "error": str(e),
+                "metadata": doc_record.get("metadata", {}),
+            }
+
     async def get_document_stats(self) -> Dict[str, Any]:
         """Gather statistics about indexed documents."""
         with self._session_factory() as session:
@@ -328,9 +377,14 @@ class Pipeline:
             return
         
         try:
+            # Get all current documents for checksum computation
+            with self._session_factory() as session:
+                all_docs = list(list_docs(session))
+            
             await self._metadata_client.update_metadata_incremental(
                 new_documents,
                 deleted_paths,
+                all_documents=all_docs,
             )
             print("=== Metadata update complete ===")
             
@@ -340,11 +394,15 @@ class Pipeline:
 
     def _discover_files(self) -> List[Path]:
         root = Path(self._settings.data_source_path)
-        logging.debug("Scanning data root %s exists=%s", root, root.exists())
+        print("Scanning data root %s exists=%s", root, root.exists())
         if not root.exists():
             return []
         included = []
         for pattern in self._settings.ingestion.include_globs:
+            included.extend(root.glob(pattern))
+        for pattern in self._settings.ingestion.image_globs:
+            included.extend(root.glob(pattern))
+        for pattern in self._settings.ingestion.archive_globs:
             included.extend(root.glob(pattern))
         unique = []
         seen = set()
@@ -352,6 +410,16 @@ class Pipeline:
             if path.is_file() and path not in seen and self._should_consider(path):
                 seen.add(path)
                 unique.append(path)
+        print("Discovered %d files for ingestion", len(unique))
+        # log by extension counts
+        ext_counts: Dict[str, int] = {}
+        for path in unique:
+            ext = path.suffix.lower() or "no_extension"
+            ext_counts[ext] = ext_counts.get(ext, 0) + 1
+        # sort by count desc
+        ext_counts = dict(sorted(ext_counts.items(), key=lambda item: item[1], reverse=True))
+        for ext, count in ext_counts.items():
+            print(f" - {ext}: {count} files")
         return unique
 
     def _should_consider(self, path: Path) -> bool:

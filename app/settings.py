@@ -13,6 +13,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class IngestionSettings(BaseModel):
     include_globs: list[str] = Field(default_factory=lambda: ["**/*.txt", "**/*.md", "**/*.pdf"])
+    image_globs: list[str] = Field(default_factory=lambda: ["**/*.png", "**/*.jpg", "**/*.jpeg"])
+    archive_globs: list[str] = Field(default_factory=lambda: ["**/*.zip", "**/*.tar.gz", "**/*.tgz"])    
     exclude_globs: list[str] = Field(default_factory=list)
     chunk_size: int = 750
     chunk_overlap: int = 100

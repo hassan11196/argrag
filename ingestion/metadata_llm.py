@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -25,6 +26,7 @@ class MetadataLLMClient:
             settings: Application settings containing LLM configuration
         """
         self._logger = logging.getLogger(__name__)
+        self._logger.setLevel(logging.INFO)
         
         # Load metadata model config from YAML
         config = settings._load_config_yaml()
@@ -48,6 +50,35 @@ class MetadataLLMClient:
             self._endpoint,
             self._metadata_file,
         )
+
+    def _compute_corpus_checksum(self, documents: List[Dict[str, Any]]) -> str:
+        """Compute a checksum of the corpus structure based on file paths.
+        
+        This creates a hash of all file paths sorted alphabetically to detect
+        any additions, deletions, or renames in the corpus.
+        
+        Args:
+            documents: List of document records with path information
+            
+        Returns:
+            Hexadecimal checksum string
+        """
+        # Extract and sort all paths
+        paths = sorted([doc.get("path", "") for doc in documents])
+        
+        # Create a stable string representation
+        paths_string = "\n".join(paths)
+        
+        # Compute SHA256 hash
+        checksum = hashlib.sha256(paths_string.encode("utf-8")).hexdigest()
+        
+        self._logger.debug(
+            "Computed corpus checksum: %s (from %d files)",
+            checksum,
+            len(paths),
+        )
+        
+        return checksum
 
     @staticmethod
     def _default_prompt() -> str:
@@ -109,6 +140,9 @@ Format the report as structured markdown for easy parsing and reference."""
             incremental,
         )
         
+        # Compute current corpus checksum
+        current_checksum = self._compute_corpus_checksum(documents)
+        
         # Load existing metadata if incremental update
         existing_metadata = {}
         if incremental and self._metadata_file.exists():
@@ -117,6 +151,29 @@ Format the report as structured markdown for easy parsing and reference."""
                     existing_metadata = json.load(f)
             except Exception as e:
                 self._logger.warning("Failed to load existing metadata: %s", e)
+        
+        # Check if metadata already exists and corpus hasn't changed
+        if self._metadata_file.exists():
+            try:
+                with open(self._metadata_file, "r", encoding="utf-8") as f:
+                    existing_metadata = json.load(f)
+                
+                stored_checksum = existing_metadata.get("_system", {}).get("corpus_checksum")
+                
+                if stored_checksum == current_checksum:
+                    self._logger.info(
+                        "Corpus checksum unchanged (%s), skipping metadata regeneration",
+                        current_checksum[:16],
+                    )
+                    return existing_metadata
+                else:
+                    self._logger.info(
+                        "Corpus checksum changed (old: %s, new: %s), regenerating metadata",
+                        stored_checksum[:16] if stored_checksum else "none",
+                        current_checksum[:16],
+                    )
+            except Exception as e:
+                self._logger.warning("Failed to check existing checksum: %s", e)
         
         # Build context from documents
         context = self._build_document_context(documents, existing_metadata)
@@ -139,12 +196,13 @@ Format the report as structured markdown for easy parsing and reference."""
             # Parse the response and structure it
             metadata = self._parse_metadata_response(response, existing_metadata)
             
-            # Add system metadata
+            # Add system metadata including the checksum
             metadata["_system"] = {
                 "generated_at": datetime.utcnow().isoformat(),
                 "document_count": len(documents),
                 "incremental": incremental,
                 "model": self._model,
+                "corpus_checksum": current_checksum,
             }
             
             # Save metadata to file
@@ -161,12 +219,15 @@ Format the report as structured markdown for easy parsing and reference."""
         self,
         new_documents: List[Dict[str, Any]],
         deleted_paths: List[str] | None = None,
+        all_documents: List[Dict[str, Any]] | None = None,
     ) -> Dict[str, Any]:
         """Update metadata incrementally when documents are added or removed.
         
         Args:
             new_documents: List of newly added document records
             deleted_paths: List of paths for deleted documents
+            all_documents: Optional list of all current documents (for checksum). If not provided,
+                          checksum will be updated based on existing metadata
             
         Returns:
             Updated metadata dictionary
@@ -179,6 +240,26 @@ Format the report as structured markdown for easy parsing and reference."""
         
         # Load existing metadata
         existing_metadata = self.load_metadata()
+        
+        # Compute new checksum if all_documents provided
+        new_checksum = None
+        if all_documents is not None:
+            new_checksum = self._compute_corpus_checksum(all_documents)
+            stored_checksum = existing_metadata.get("_system", {}).get("corpus_checksum")
+            
+            # If checksum hasn't changed, skip update
+            if stored_checksum == new_checksum and not new_documents and not deleted_paths:
+                self._logger.info(
+                    "Corpus checksum unchanged (%s), skipping metadata update",
+                    new_checksum[:16],
+                )
+                return existing_metadata
+            
+            self._logger.info(
+                "Corpus checksum changed (old: %s, new: %s)",
+                stored_checksum[:16] if stored_checksum else "none",
+                new_checksum[:16],
+            )
         
         # Build update context
         update_info = {
@@ -218,7 +299,7 @@ Provide the UPDATED metadata in the same structured format."""
             response = await self._call_llm(prompt)
             metadata = self._parse_metadata_response(response, existing_metadata)
             
-            # Add system metadata
+            # Add system metadata with updated checksum
             metadata["_system"] = {
                 "updated_at": datetime.utcnow().isoformat(),
                 "new_documents": len(new_documents),
@@ -226,6 +307,13 @@ Provide the UPDATED metadata in the same structured format."""
                 "incremental": True,
                 "model": self._model,
             }
+            
+            # Include new checksum if computed
+            if new_checksum:
+                metadata["_system"]["corpus_checksum"] = new_checksum
+            elif "corpus_checksum" in existing_metadata.get("_system", {}):
+                # Preserve existing checksum if we didn't recompute
+                metadata["_system"]["corpus_checksum"] = existing_metadata["_system"]["corpus_checksum"]
             
             # Save updated metadata
             self._save_metadata(metadata)
